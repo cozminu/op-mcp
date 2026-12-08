@@ -46,4 +46,14 @@ describe('contacts store', () => {
     await writeFile(paths().contacts, '{nope')
     await expect(listContacts()).rejects.toThrow(/Can't parse .*contacts\.json/)
   })
+
+  it.each([['{}'], ['null'], ['"x"']])('rejects non-array contacts.json (%s)', async (body) => {
+    await writeFile(paths().contacts, body)
+    await expect(listContacts()).rejects.toThrow(/Can't parse .*contacts\.json: expected a list/)
+  })
+
+  it('rejects an array with a bad entry', async () => {
+    await writeFile(paths().contacts, JSON.stringify([{ name: 'a', walletAddress: 'https://w/a' }]))
+    await expect(listContacts()).rejects.toThrow(/Can't parse .*contacts\.json: each contact/)
+  })
 })

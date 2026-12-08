@@ -9,7 +9,23 @@ export interface Contact {
 }
 
 export async function listContacts(): Promise<Contact[]> {
-  return (await readJson<Contact[]>(paths().contacts)) ?? []
+  const file = paths().contacts
+  const v = await readJson<unknown>(file)
+  if (v === undefined) return []
+  if (!Array.isArray(v)) throw new UserError(`Can't parse ${file}: expected a list of contacts`)
+  for (const e of v) {
+    const o = e as Record<string, unknown> | null
+    if (
+      typeof o !== 'object' ||
+      o === null ||
+      typeof o.name !== 'string' ||
+      typeof o.walletAddress !== 'string' ||
+      typeof o.assetCode !== 'string'
+    ) {
+      throw new UserError(`Can't parse ${file}: each contact needs string name, walletAddress and assetCode`)
+    }
+  }
+  return v as Contact[]
 }
 
 async function save(cs: Contact[]): Promise<void> {
