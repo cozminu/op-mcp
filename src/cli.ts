@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { Command } from 'commander'
 import { formatContacts, runContactsAdd } from './commands/contacts.js'
 import { runGrant, formatGrantSummary } from './commands/grant.js'
+import { runMcp } from './commands/mcp.js'
 import { runSetup } from './commands/setup.js'
 import { listContacts, removeContact } from './core/contacts.js'
 import { loadConfig } from './core/config.js'
@@ -95,6 +96,13 @@ export function buildProgram(): Command {
       if (!(await removeContact(name))) throw new UserError(`No contact named "${name}".`)
       createLogger().info({ event: 'contacts.changed', action: 'remove', name })
       process.stdout.write(`Removed ${name}\n`)
+    })
+
+  program
+    .command('mcp')
+    .description('Run the MCP server on stdio')
+    .action(async () => {
+      await runMcp()
     })
 
   return program
