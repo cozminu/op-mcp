@@ -73,7 +73,12 @@ export async function pay(walletAddress: string, amount: string, deps: PayDeps):
       )
     }
 
-    const sender = await client.walletAddress.get({ url: config.walletAddress })
+    let sender
+    try {
+      sender = await client.walletAddress.get({ url: config.walletAddress })
+    } catch (e) {
+      throw new UserError(`Couldn't find your wallet at ${config.walletAddress}: ${describe(e)}`, { cause: e })
+    }
     const debit = toMinorUnits(amountInput, sender.assetScale)
 
     const receiverUrl = normalizeWalletAddress(recipientInput)
@@ -180,6 +185,13 @@ export async function pay(walletAddress: string, amount: string, deps: PayDeps):
       throw new UserError(`Payment failed: ${describe(e)}`, { cause: e })
     }
 
+    // The payment exists now; nothing below may throw (a retry would pay twice).
+    let grantLimit = 'unknown'
+    try {
+      grantLimit = fmt(grant.limit)
+    } catch {
+      // keep fallback
+    }
     const result: PayResult = {
       outgoingPaymentId: payment.id,
       recipient: receiver.id,
@@ -188,7 +200,7 @@ export async function pay(walletAddress: string, amount: string, deps: PayDeps):
       sentAmount: fmt(payment.sentAmount),
       failed: payment.failed,
       grantSpent: payment.grantSpentDebitAmount ? fmt(payment.grantSpentDebitAmount) : null,
-      grantLimit: fmt(grant.limit),
+      grantLimit,
     }
     logger.info({
       event: 'pay.succeeded',

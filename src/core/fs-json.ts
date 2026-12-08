@@ -12,7 +12,9 @@ export async function readJson<T>(file: string): Promise<T | undefined> {
   try {
     return JSON.parse(text) as T
   } catch (e) {
-    throw new UserError(`Can't parse ${file}: ${e instanceof Error ? e.message : String(e)}`)
+    // V8's message quotes input around the error, which may be a token; never include it.
+    const m = e instanceof Error ? /position (\d+)/.exec(e.message) : null
+    throw new UserError(`Can't parse ${file}: not valid JSON${m ? ` (near position ${m[1]})` : ''}`)
   }
 }
 

@@ -26,6 +26,14 @@ describe('fs-json', () => {
     await writeFile(bad, '{oops')
     await expect(readJson(bad)).rejects.toThrow(/Can't parse .*bad\.json/)
   })
+  it('does not leak file content in parse errors', async () => {
+    const bad = join(tmp, 'tok.json')
+    await writeFile(bad, '{"accessToken": TOKEN-ABCD-1234, "x": 1}')
+    const err = await readJson(bad).catch((e) => e)
+    expect(err.message).toMatch(/Can't parse .*tok\.json.*not valid JSON/)
+    expect(err.message).not.toContain('TOKEN')
+    expect(err.cause).toBeUndefined()
+  })
   it('writes atomically with mode 0600 and round-trips', async () => {
     const f = join(tmp, 'a.json')
     await writeJsonAtomic(f, { a: 1 })

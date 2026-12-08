@@ -5,8 +5,53 @@ import { loadGrant, saveRotatedToken } from '../core/grant-store.js'
 import { createLogger } from '../core/log.js'
 import { createOpClient, createWalletClient, type OpClient } from '../core/op-client.js'
 import { ensureHome } from '../core/paths.js'
-import { pay } from '../core/pay.js'
+import { pay, type PayResult } from '../core/pay.js'
+import { UserError } from '../core/errors.js'
+import type { Logger } from 'pino'
 import { createMcpServer } from '../mcp/server.js'
+
+export interface PayHandlerDeps {
+  loadConfig: typeof loadConfig
+  createOpClient: typeof createOpClient
+  pay: typeof pay
+  logger: Logger
+}
+
+/**
+ * Builds the MCP pay handler. Calls run one at a time: concurrent token
+ * rotation would revoke the token the other call is using.
+ */
+export function createPayHandler(d: PayHandlerDeps): (walletAddress: string, amount: string) => Promise<PayResult> {
+  let cached: OpClient | undefined
+  let chain: Promise<unknown> = Promise.resolve()
+  const run = async (walletAddress: string, amount: string): Promise<PayResult> => {
+    const config = await d.loadConfig()
+    if (!cached) {
+      try {
+        cached = await d.createOpClient(config, d.logger)
+      } catch (e) {
+        d.logger.error({ event: 'mcp.client_failed' })
+        throw new UserError(
+          `Couldn't load the private key at ${config.privateKeyPath}. Check the file is still there, or run \`op-mcp setup\` again.`,
+          { cause: e },
+        )
+      }
+    }
+    return d.pay(walletAddress, amount, {
+      client: cached,
+      config,
+      logger: d.logger,
+      loadGrant,
+      saveRotatedToken,
+      now: () => new Date(),
+    })
+  }
+  return (walletAddress, amount) => {
+    const result = chain.then(() => run(walletAddress, amount))
+    chain = result.catch(() => {})
+    return result
+  }
+}
 
 export async function runMcp(): Promise<void> {
   try {
@@ -22,23 +67,11 @@ export async function runMcp(): Promise<void> {
       logger.info({ event: 'mcp.asset_lookup_skipped', reason: e instanceof Error ? e.message : 'unknown' })
     }
 
-    let cached: OpClient | undefined
     const server = createMcpServer({
       listContacts,
       assetCode,
       logger,
-      pay: async (walletAddress, amount) => {
-        const config = await loadConfig()
-        cached ??= await createOpClient(config, logger)
-        return pay(walletAddress, amount, {
-          client: cached,
-          config,
-          logger,
-          loadGrant,
-          saveRotatedToken,
-          now: () => new Date(),
-        })
-      },
+      pay: createPayHandler({ loadConfig, createOpClient, pay, logger }),
     })
     await server.connect(new StdioServerTransport())
     logger.info({ event: 'mcp.started' })

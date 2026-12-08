@@ -130,6 +130,25 @@ describe('runGrant', () => {
     )
   })
 
+  it('stores the limit the wallet actually granted', async () => {
+    continueFn.mockResolvedValue({
+      access_token: {
+        value: 'new-at',
+        manage: 'https://auth.example/token/new',
+        expires_in: 600,
+        access: [{ type: 'outgoing-payment', limits: { debitAmount: { value: '3000', assetCode: 'USD', assetScale: 2 } } }],
+      },
+      continue: { uri: 'https://auth.example/continue/new', access_token: { value: 'new-ct' } },
+    })
+    const g = await runGrant({ limit: '50', timeoutMs: 1000 }, deps())
+    expect(g.limit).toEqual({ value: '3000', assetCode: 'USD', assetScale: 2 })
+  })
+
+  it('falls back to the requested limit when none is reported', async () => {
+    const g = await runGrant({ limit: '50', timeoutMs: 1000 }, deps())
+    expect(g.limit).toEqual({ value: '5000', assetCode: 'USD', assetScale: 2 })
+  })
+
   it('includes repeating interval', async () => {
     await runGrant({ limit: '50', interval: 'P1W', timeoutMs: 1000 }, deps())
     expect(requestArgs.access_token.access[0].limits.interval).toBe('R/2026-12-08T00:00:00.000Z/P1W')

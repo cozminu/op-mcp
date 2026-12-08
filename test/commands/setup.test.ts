@@ -52,6 +52,54 @@ describe('runSetup', () => {
     expect(printed.join('\n')).toContain('USD')
   })
 
+  it('saves the wallet address as returned by the server', async () => {
+    const client = {
+      walletAddress: {
+        get: async () => ({ id: 'https://wallet.example/alice/', assetCode: 'USD', assetScale: 2 }),
+        getKeys: async () => ({ keys: [{ kid: 'k1' }] }),
+      },
+    } as unknown as OpClient
+    await runSetup(
+      { wallet: '$wallet.example/alice', keyId: 'k1', privateKey: 'key.pem' },
+      { createClient: async () => client, logger, print: () => {} },
+    )
+    expect((await loadConfig()).walletAddress).toBe('https://wallet.example/alice/')
+  })
+
+  it('wraps wallet lookup failure', async () => {
+    const client = {
+      walletAddress: {
+        get: async () => {
+          throw new Error('SECRET-ish')
+        },
+        getKeys: async () => ({ keys: [] }),
+      },
+    } as unknown as OpClient
+    const p = runSetup(
+      { wallet: '$wallet.example/alice', keyId: 'k1', privateKey: 'key.pem' },
+      { createClient: async () => client, logger, print: () => {} },
+    )
+    await expect(p).rejects.toThrow(UserError)
+    await expect(p).rejects.toThrow(/Couldn't find a wallet at https:\/\/wallet\.example\/alice/)
+  })
+
+  it('wraps key fetch failure', async () => {
+    const client = {
+      walletAddress: {
+        get: async () => ({ id: 'https://wallet.example/alice', assetCode: 'USD', assetScale: 2 }),
+        getKeys: async () => {
+          throw new Error('nope')
+        },
+      },
+    } as unknown as OpClient
+    const p = runSetup(
+      { wallet: '$wallet.example/alice', keyId: 'k1', privateKey: 'key.pem' },
+      { createClient: async () => client, logger, print: () => {} },
+    )
+    await expect(p).rejects.toThrow(UserError)
+    await expect(p).rejects.toThrow(/Couldn't fetch keys for https:\/\/wallet\.example\/alice/)
+  })
+
   it('rejects missing key file', async () => {
     const p = runSetup({ wallet: '$wallet.example/alice', keyId: 'k1', privateKey: 'nope.pem' }, deps(['k1']))
     await expect(p).rejects.toThrow(UserError)

@@ -2,6 +2,12 @@
 
 op-mcp is a CLI and MCP server that lets an AI agent send Open Payments payments from your wallet. You approve a spending limit once (a grant, optionally repeating, e.g. 20 per week). The agent can then call `pay` and `list_contacts`, and can't spend beyond that limit.
 
+## Install
+
+```
+npm install && npm run build && npm link
+```
+
 ## Setup
 
 1. Create a test wallet at https://wallet.interledger-test.dev and add a developer key in the account settings. Download the private key and note the key id.
@@ -25,6 +31,10 @@ op-mcp is a CLI and MCP server that lets an AI agent send Open Payments payments
    op-mcp contacts add bob https://wallet.example/bob
    ```
 
+   `op-mcp contacts list` shows them, `op-mcp contacts remove bob` deletes one.
+
+The private key file must stay at the path you gave to `setup`; only the path is stored. If you re-run `setup`, restart the MCP server (or the client app) so it picks up the new config.
+
 ## Connect an agent
 
 Claude Desktop, in the MCP servers config:
@@ -33,6 +43,16 @@ Claude Desktop, in the MCP servers config:
 {
   "mcpServers": {
     "op-mcp": { "command": "op-mcp", "args": ["mcp"] }
+  }
+}
+```
+
+GUI apps like Claude Desktop may not see an nvm-managed PATH, so `op-mcp` might not resolve. Use node with the absolute path instead:
+
+```json
+{
+  "mcpServers": {
+    "op-mcp": { "command": "node", "args": ["/absolute/path/to/op-mcp/dist/cli.js", "mcp"] }
   }
 }
 ```

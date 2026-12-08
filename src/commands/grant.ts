@@ -103,7 +103,7 @@ export async function runGrant(
       expiresAt: expiresAtFrom(token.expires_in, now),
       continueUri: finalized.continue.uri,
       continueToken: finalized.continue.access_token.value,
-      limit: { value: limit, assetCode, assetScale },
+      limit: grantedLimit(finalized, { value: limit, assetCode, assetScale }),
       interval: interval ?? null,
       createdAt: now.toISOString(),
     }
@@ -142,4 +142,16 @@ export function formatGrantSummary(g: StoredGrant | undefined, now: Date): strin
     `Interval: ${g.interval ?? 'none'}`,
     `Expires:  ${expiry}`,
   ].join('\n')
+}
+
+type Limit = StoredGrant['limit']
+
+function grantedLimit(finalized: unknown, requested: Limit): Limit {
+  const access = (finalized as { access_token?: { access?: Array<{ limits?: { debitAmount?: Partial<Limit> } }> } })
+    .access_token?.access
+  const d = access?.[0]?.limits?.debitAmount
+  if (d && typeof d.value === 'string' && typeof d.assetCode === 'string' && typeof d.assetScale === 'number') {
+    return { value: d.value, assetCode: d.assetCode, assetScale: d.assetScale }
+  }
+  return requested
 }

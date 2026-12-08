@@ -111,6 +111,23 @@ describe('pay', () => {
     expect(JSON.stringify(logs)).not.toMatch(/SECRET|ROTATED|fresh/)
   }
 
+  it('returns success after create even if grant limit is missing', async () => {
+    grant = { ...baseGrant } as any
+    delete (grant as any).limit
+    const r = await pay('$w.example/bob', '2.50', deps)
+    expect(r.outgoingPaymentId).toBe('https://rs.example/op/1')
+    expect(typeof r.grantLimit).toBe('string')
+  })
+
+  it('maps sender wallet lookup failure to UserError', async () => {
+    client.walletAddress.get.mockImplementationOnce(async () => {
+      throw new Error('net down')
+    })
+    const p = pay('$w.example/bob', '2.50', deps)
+    await expect(p).rejects.toThrow(UserError)
+    await expect(p).rejects.toThrow(/Couldn't find your wallet/)
+  })
+
   it('happy path', async () => {
     const r = await pay('$w.example/bob', '2.50', deps)
     expect(client.quote.create).toHaveBeenCalledWith(
