@@ -28,7 +28,7 @@ export function paths(): {
 
 export async function ensureHome(): Promise<void> {
   const p = paths()
-  await mkdir(p.home, { recursive: true })
+  await mkdir(p.home, { recursive: true, mode: 0o700 })
   await mkdir(p.logDir, { recursive: true })
   await chmod(p.home, 0o700)
 }
