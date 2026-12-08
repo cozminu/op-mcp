@@ -1,10 +1,16 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { Command } from 'commander'
 import { formatContacts, runContactsAdd } from './commands/contacts.js'
+import { runGrant, formatGrantSummary } from './commands/grant.js'
 import { runSetup } from './commands/setup.js'
 import { listContacts, removeContact } from './core/contacts.js'
+import { loadConfig } from './core/config.js'
+import { openBrowser } from './core/open-browser.js'
+import { loadGrant } from './core/grant-store.js'
+import { startConsentServer } from './core/consent.js'
 import { UserError } from './core/errors.js'
 import { createLogger } from './core/log.js'
 import { createOpClient, createWalletClient } from './core/op-client.js'
@@ -28,6 +34,41 @@ export function buildProgram(): Command {
         logger,
         print: (s) => process.stdout.write(s + '\n'),
       })
+    })
+
+  program
+    .command('grant')
+    .description('Request and save an outgoing-payment grant, or show the saved one')
+    .option('--limit <amount>', 'spending limit, e.g. 50.00')
+    .option('--interval <duration>', 'repeat the limit every ISO 8601 duration, e.g. P1W')
+    .option('--timeout <seconds>', 'seconds to wait for approval', '300')
+    .option('--show', 'show the saved grant')
+    .action(async (opts: { limit?: string; interval?: string; timeout: string; show?: boolean }) => {
+      const print = (s: string) => process.stdout.write(s + '\n')
+      if (opts.show) {
+        print(formatGrantSummary(await loadGrant(), new Date()))
+        return
+      }
+      if (!opts.limit) throw new UserError('Missing --limit <amount>.')
+      if (!/^\d+$/.test(opts.timeout) || Number(opts.timeout) <= 0) {
+        throw new UserError('--timeout must be a positive whole number of seconds.')
+      }
+      await ensureHome()
+      const logger = createLogger()
+      const config = await loadConfig()
+      await runGrant(
+        { limit: opts.limit, interval: opts.interval, timeoutMs: Number(opts.timeout) * 1000 },
+        {
+          client: await createOpClient(config, logger),
+          config,
+          logger,
+          startConsentServer,
+          openBrowser,
+          print,
+          now: () => new Date(),
+          randomNonce: () => randomBytes(16).toString('base64url'),
+        },
+      )
     })
 
   const contacts = program.command('contacts').description('Manage saved payees')
