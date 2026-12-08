@@ -2,10 +2,12 @@
 import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { Command } from 'commander'
+import { formatContacts, runContactsAdd } from './commands/contacts.js'
 import { runSetup } from './commands/setup.js'
+import { listContacts, removeContact } from './core/contacts.js'
 import { UserError } from './core/errors.js'
 import { createLogger } from './core/log.js'
-import { createOpClient } from './core/op-client.js'
+import { createOpClient, createWalletClient } from './core/op-client.js'
 import { ensureHome, paths } from './core/paths.js'
 
 export function buildProgram(): Command {
@@ -26,6 +28,32 @@ export function buildProgram(): Command {
         logger,
         print: (s) => process.stdout.write(s + '\n'),
       })
+    })
+
+  const contacts = program.command('contacts').description('Manage saved payees')
+  contacts
+    .command('add <name> <walletAddress>')
+    .description('Save a contact (wallet address or payment pointer)')
+    .action(async (name: string, address: string) => {
+      await ensureHome()
+      const logger = createLogger()
+      const c = await runContactsAdd(name, address, { wallets: await createWalletClient(logger), logger })
+      process.stdout.write(`Saved ${c.name} (${c.walletAddress}, ${c.assetCode})\n`)
+    })
+  contacts
+    .command('list')
+    .description('List saved contacts')
+    .action(async () => {
+      process.stdout.write((formatContacts(await listContacts())) + '\n')
+    })
+  contacts
+    .command('remove <name>')
+    .description('Remove a contact')
+    .action(async (name: string) => {
+      await ensureHome()
+      if (!(await removeContact(name))) throw new UserError(`No contact named "${name}".`)
+      createLogger().info({ event: 'contacts.changed', action: 'remove', name })
+      process.stdout.write(`Removed ${name}\n`)
     })
 
   return program
