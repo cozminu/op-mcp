@@ -1,0 +1,198 @@
+import type { Logger } from 'pino'
+import { OpenPaymentsClientError, isFinalizedGrantWithAccessToken } from '@interledger/open-payments'
+import { fromMinorUnits, toMinorUnits } from './amount.js'
+import type { Config } from './config.js'
+import { UserError } from './errors.js'
+import { expiresAtFrom, type StoredGrant, type saveRotatedToken } from './grant-store.js'
+import type { OpClient } from './op-client.js'
+import { normalizeWalletAddress } from './wallet.js'
+
+export interface PayDeps {
+  client: OpClient
+  config: Config
+  logger: Logger
+  loadGrant: () => Promise<StoredGrant | undefined>
+  saveRotatedToken: typeof saveRotatedToken
+  now: () => Date
+}
+
+export interface PayResult {
+  outgoingPaymentId: string
+  recipient: string
+  debitAmount: string
+  receiveAmount: string
+  sentAmount: string
+  failed: boolean
+  grantSpent: string | null
+  grantLimit: string
+}
+
+type Amount = { value: string; assetCode: string; assetScale: number }
+
+const ROTATE_WINDOW_MS = 30_000
+const EXPIRED_MSG = 'Grant is expired or revoked. Run `op-mcp grant` for a new one.'
+
+function fmt(a: Amount): string {
+  return `${fromMinorUnits(a.value, a.assetScale)} ${a.assetCode}`
+}
+
+/** Safe-to-log/show summary of an error; never the error object itself. */
+function errInfo(e: unknown): { status?: number; code?: string; description?: string } {
+  if (e instanceof OpenPaymentsClientError) {
+    return { status: e.status, code: e.code, description: e.description }
+  }
+  if (e instanceof UserError) return { description: e.message }
+  return {}
+}
+
+function describe(e: unknown): string {
+  const d = errInfo(e).description
+  return d && d.length > 0 ? d : 'unknown error'
+}
+
+export async function pay(walletAddress: string, amount: string, deps: PayDeps): Promise<PayResult> {
+  const { client, config, logger } = deps
+  logger.info({ event: 'pay.started', recipient: walletAddress, amount })
+  try {
+    return await run(walletAddress, amount, deps)
+  } catch (e) {
+    logger.error({ event: 'pay.failed', recipient: walletAddress, amount, ...errInfo(e) })
+    throw e
+  }
+
+  async function run(recipientInput: string, amountInput: string, d: PayDeps): Promise<PayResult> {
+    let grant = await d.loadGrant()
+    if (!grant) throw new UserError('No grant saved. Run `op-mcp grant --limit <amount>` first.')
+    if (grant.walletAddress !== config.walletAddress) {
+      throw new UserError(
+        `Saved grant is for ${grant.walletAddress}, not ${config.walletAddress}. Run \`op-mcp grant\` again.`,
+      )
+    }
+
+    const sender = await client.walletAddress.get({ url: config.walletAddress })
+    const debit = toMinorUnits(amountInput, sender.assetScale)
+
+    const receiverUrl = normalizeWalletAddress(recipientInput)
+    let receiver
+    try {
+      receiver = await client.walletAddress.get({ url: receiverUrl })
+    } catch {
+      throw new UserError(`Couldn't find a wallet at ${receiverUrl}.`)
+    }
+
+    let incomingId: string
+    try {
+      const g = await client.grant.request(
+        { url: receiver.authServer },
+        { access_token: { access: [{ type: 'incoming-payment', actions: ['create', 'read'] }] } },
+      )
+      if (!isFinalizedGrantWithAccessToken(g)) throw new UserError('Receiver wallet did not issue an access token.')
+      const inc = await client.incomingPayment.create(
+        { url: receiver.resourceServer, accessToken: g.access_token.value },
+        { walletAddress: receiver.id },
+      )
+      incomingId = inc.id
+    } catch (e) {
+      if (e instanceof UserError) throw e
+      throw new UserError(`Couldn't create an incoming payment at ${receiverUrl}: ${describe(e)}`)
+    }
+
+    let quoteId: string
+    try {
+      const g = await client.grant.request(
+        { url: sender.authServer },
+        { access_token: { access: [{ type: 'quote', actions: ['create', 'read'] }] } },
+      )
+      if (!isFinalizedGrantWithAccessToken(g)) throw new UserError('Your wallet did not issue a quote access token.')
+      const q = await client.quote.create(
+        { url: sender.resourceServer, accessToken: g.access_token.value },
+        {
+          method: 'ilp',
+          walletAddress: sender.id,
+          receiver: incomingId,
+          debitAmount: { value: debit, assetCode: sender.assetCode, assetScale: sender.assetScale },
+        },
+      )
+      quoteId = q.id
+    } catch (e) {
+      if (e instanceof UserError) throw e
+      throw new UserError(`Couldn't get a quote: ${describe(e)}`)
+    }
+
+    const rotate = async (current: StoredGrant): Promise<StoredGrant> => {
+      try {
+        const r = await client.token.rotate({ url: current.manageUrl, accessToken: current.accessToken })
+        const next = await d.saveRotatedToken(current.manageUrl, {
+          accessToken: r.access_token.value,
+          manageUrl: r.access_token.manage,
+          expiresAt: expiresAtFrom(r.access_token.expires_in, d.now()),
+        })
+        logger.info({ event: 'token.rotated', expiresAt: next.expiresAt })
+        return next
+      } catch (e) {
+        logger.warn({ event: 'token.rotate_failed', ...errInfo(e) })
+        throw new UserError(EXPIRED_MSG)
+      }
+    }
+
+    if (grant.expiresAt !== null && new Date(grant.expiresAt).getTime() - d.now().getTime() <= ROTATE_WINDOW_MS) {
+      grant = await rotate(grant)
+    }
+
+    const create = (g: StoredGrant) =>
+      client.outgoingPayment.create(
+        { url: sender.resourceServer, accessToken: g.accessToken },
+        { walletAddress: sender.id, quoteId },
+      )
+
+    let payment
+    try {
+      try {
+        payment = await create(grant)
+      } catch (e) {
+        if (!(e instanceof OpenPaymentsClientError && e.status === 401)) throw e
+        grant = await rotate(grant)
+        try {
+          payment = await create(grant)
+        } catch (e2) {
+          if (e2 instanceof OpenPaymentsClientError && e2.status === 401) throw new UserError(EXPIRED_MSG)
+          throw e2
+        }
+      }
+    } catch (e) {
+      if (e instanceof UserError) throw e
+      if (e instanceof OpenPaymentsClientError && e.status === 403) {
+        throw new UserError(
+          "Payment was refused: it's more than what's left on the grant, or the grant was revoked. Run `op-mcp grant` for a new one.",
+        )
+      }
+      if (!(e instanceof OpenPaymentsClientError) || e.status === undefined) {
+        throw new UserError(
+          "Payment request didn't get a response, so its state is unknown. Check the wallet before trying again.",
+        )
+      }
+      throw new UserError(`Payment failed: ${describe(e)}`)
+    }
+
+    const result: PayResult = {
+      outgoingPaymentId: payment.id,
+      recipient: receiver.id,
+      debitAmount: fmt(payment.debitAmount),
+      receiveAmount: fmt(payment.receiveAmount),
+      sentAmount: fmt(payment.sentAmount),
+      failed: payment.failed,
+      grantSpent: payment.grantSpentDebitAmount ? fmt(payment.grantSpentDebitAmount) : null,
+      grantLimit: fmt(grant.limit),
+    }
+    logger.info({
+      event: 'pay.succeeded',
+      outgoingPaymentId: result.outgoingPaymentId,
+      recipient: result.recipient,
+      debitAmount: result.debitAmount,
+      receiveAmount: result.receiveAmount,
+      sentAmount: result.sentAmount,
+      failed: result.failed,
+    })
+    return result
+  }
+}

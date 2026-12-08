@@ -1,0 +1,266 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { pino } from 'pino'
+import { OpenPaymentsClientError } from '@interledger/open-payments'
+
+import { UserError } from '../../src/core/errors.js'
+import type { StoredGrant } from '../../src/core/grant-store.js'
+import { pay, type PayDeps } from '../../src/core/pay.js'
+
+const NOW = new Date('2026-12-08T00:00:00.000Z')
+const SENDER = 'https://wallet.example/alice'
+const RECEIVER = 'https://w.example/bob'
+
+const baseGrant: StoredGrant = {
+  walletAddress: SENDER,
+  accessToken: 'SECRET-AT',
+  manageUrl: 'https://auth.example/token/1',
+  expiresAt: new Date(NOW.getTime() + 3600_000).toISOString(),
+  continueUri: 'https://auth.example/continue/1',
+  continueToken: 'SECRET-CT',
+  limit: { value: '5000', assetCode: 'USD', assetScale: 2 },
+  interval: null,
+  createdAt: NOW.toISOString(),
+}
+
+const SECRETS = ['SECRET-AT', 'SECRET-CT', 'ROTATED-AT', 'fresh']
+
+function clientError(status?: number) {
+  return new OpenPaymentsClientError('boom SECRET-AT', { description: 'desc', status, code: 'c' })
+}
+
+describe('pay', () => {
+  let grant: StoredGrant | undefined
+  let calls: { receiverGet: number }
+  let client: any
+  let saveRotated: ReturnType<typeof vi.fn>
+  let logs: any[]
+  let deps: PayDeps
+  let outgoingCreate: ReturnType<typeof vi.fn>
+  let rotate: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    grant = { ...baseGrant }
+    calls = { receiverGet: 0 }
+    logs = []
+    const sender = {
+      id: SENDER,
+      authServer: 'https://auth.example',
+      resourceServer: 'https://rs.example',
+      assetCode: 'USD',
+      assetScale: 2,
+    }
+    const receiver = {
+      id: RECEIVER,
+      authServer: 'https://rauth.example',
+      resourceServer: 'https://rrs.example',
+      assetCode: 'USD',
+      assetScale: 2,
+    }
+    outgoingCreate = vi.fn(async () => ({
+      id: 'https://rs.example/op/1',
+      failed: false,
+      debitAmount: { value: '250', assetCode: 'USD', assetScale: 2 },
+      receiveAmount: { value: '250', assetCode: 'USD', assetScale: 2 },
+      sentAmount: { value: '250', assetCode: 'USD', assetScale: 2 },
+      grantSpentDebitAmount: { value: '1250', assetCode: 'USD', assetScale: 2 },
+    }))
+    rotate = vi.fn(async () => ({
+      access_token: { value: 'ROTATED-AT', manage: 'https://auth.example/token/2', expires_in: 600 },
+    }))
+    client = {
+      walletAddress: {
+        get: vi.fn(async ({ url }: any) => {
+          if (url === SENDER) return sender
+          calls.receiverGet++
+          return receiver
+        }),
+      },
+      grant: {
+        request: vi.fn(async (_: any, body: any) => ({
+          access_token: { value: `tok-${body.access_token.access[0].type}`, manage: 'm' },
+          continue: { uri: 'c', access_token: { value: 'x' } },
+        })),
+      },
+      incomingPayment: { create: vi.fn(async () => ({ id: 'https://rrs.example/in/1' })) },
+      quote: { create: vi.fn(async () => ({ id: 'https://rs.example/q/1' })) },
+      outgoingPayment: { create: outgoingCreate },
+      token: { rotate },
+    }
+    saveRotated = vi.fn(async (_prev: string, t: any) => ({ ...grant!, ...t }))
+    deps = {
+      client,
+      config: { walletAddress: SENDER, keyId: 'k', privateKeyPath: '/k' },
+      logger: pino({ level: 'silent' }),
+      loadGrant: async () => grant,
+      saveRotatedToken: saveRotated as any,
+      now: () => NOW,
+    }
+    const capture = (level: string) => (o: any) => logs.push({ level, ...o })
+    deps.logger = { info: capture('info'), warn: capture('warn'), error: capture('error') } as any
+  })
+
+  async function noSecrets(p: Promise<unknown>) {
+    let text: string
+    try {
+      text = JSON.stringify(await p)
+    } catch (e) {
+      text = (e as Error).message
+    }
+    for (const s of SECRETS) expect(text).not.toContain(s)
+    expect(JSON.stringify(logs)).not.toMatch(/SECRET|ROTATED|fresh/)
+  }
+
+  it('happy path', async () => {
+    const r = await pay('$w.example/bob', '2.50', deps)
+    expect(client.quote.create).toHaveBeenCalledWith(
+      { url: 'https://rs.example', accessToken: 'tok-quote' },
+      expect.objectContaining({
+        method: 'ilp',
+        walletAddress: SENDER,
+        receiver: 'https://rrs.example/in/1',
+        debitAmount: { value: '250', assetCode: 'USD', assetScale: 2 },
+      }),
+    )
+    expect(outgoingCreate).toHaveBeenCalledWith(
+      { url: 'https://rs.example', accessToken: 'SECRET-AT' },
+      { walletAddress: SENDER, quoteId: 'https://rs.example/q/1' },
+    )
+    expect(r).toEqual({
+      outgoingPaymentId: 'https://rs.example/op/1',
+      recipient: RECEIVER,
+      debitAmount: '2.50 USD',
+      receiveAmount: '2.50 USD',
+      sentAmount: '2.50 USD',
+      failed: false,
+      grantSpent: '12.50 USD',
+      grantLimit: '50.00 USD',
+    })
+    expect(logs.map((l) => l.event)).toEqual(['pay.started', 'pay.succeeded'])
+    await noSecrets(Promise.resolve(r))
+  })
+
+  it('grantSpent is null when absent', async () => {
+    outgoingCreate.mockResolvedValueOnce({
+      id: 'x',
+      failed: false,
+      debitAmount: { value: '250', assetCode: 'USD', assetScale: 2 },
+      receiveAmount: { value: '250', assetCode: 'USD', assetScale: 2 },
+      sentAmount: { value: '0', assetCode: 'USD', assetScale: 2 },
+    })
+    expect((await pay('$w.example/bob', '2.50', deps)).grantSpent).toBeNull()
+  })
+
+  it('rejects bad amount before contacting the receiver', async () => {
+    await expect(pay('$w.example/bob', '1e3', deps)).rejects.toThrow(UserError)
+    expect(calls.receiverGet).toBe(0)
+    expect(logs.map((l) => l.event)).toEqual(['pay.started', 'pay.failed'])
+  })
+
+  it('no grant', async () => {
+    grant = undefined
+    await expect(pay('$w.example/bob', '1', deps)).rejects.toThrow(/op-mcp grant/)
+  })
+
+  it('grant for a different wallet', async () => {
+    grant = { ...baseGrant, walletAddress: 'https://other.example/x' }
+    await expect(pay('$w.example/bob', '1', deps)).rejects.toThrow(/other.example\/x, not/)
+  })
+
+  it('unknown receiver', async () => {
+    client.walletAddress.get.mockImplementation(async ({ url }: any) => {
+      if (url === SENDER) return { id: SENDER, assetCode: 'USD', assetScale: 2 }
+      throw clientError(404)
+    })
+    await expect(pay('$w.example/bob', '1', deps)).rejects.toThrow(/Couldn't find a wallet at https:\/\/w.example\/bob/)
+  })
+
+  it('maps quote failure to UserError without leaking', async () => {
+    client.quote.create.mockRejectedValueOnce(clientError(500))
+    const p = pay('$w.example/bob', '1', deps)
+    await expect(p).rejects.toThrow(/Couldn't get a quote: desc/)
+    expect(outgoingCreate).not.toHaveBeenCalled()
+    await noSecrets(p.catch((e) => e))
+  })
+
+  it('maps incoming payment failure to UserError', async () => {
+    client.incomingPayment.create.mockRejectedValueOnce(clientError(500))
+    await expect(pay('$w.example/bob', '1', deps)).rejects.toThrow(/Couldn't create an incoming payment at https:\/\/w.example\/bob: desc/)
+  })
+
+  it('rotates before paying when token expires within 30s', async () => {
+    grant = { ...baseGrant, expiresAt: new Date(NOW.getTime() + 10_000).toISOString() }
+    const r = await pay('$w.example/bob', '2.50', deps)
+    expect(rotate).toHaveBeenCalledTimes(1)
+    expect(rotate).toHaveBeenCalledWith({ url: baseGrant.manageUrl, accessToken: 'SECRET-AT' })
+    expect(saveRotated).toHaveBeenCalledWith(baseGrant.manageUrl, {
+      accessToken: 'ROTATED-AT',
+      manageUrl: 'https://auth.example/token/2',
+      expiresAt: new Date(NOW.getTime() + 600_000).toISOString(),
+    })
+    expect(outgoingCreate.mock.calls[0][0].accessToken).toBe('ROTATED-AT')
+    expect(logs.some((l) => l.event === 'token.rotated')).toBe(true)
+    await noSecrets(Promise.resolve(r))
+  })
+
+  it('uses on-disk grant when rotation finds the grant was replaced', async () => {
+    grant = { ...baseGrant, expiresAt: new Date(NOW.getTime() + 10_000).toISOString() }
+    saveRotated.mockResolvedValueOnce({ ...baseGrant, accessToken: 'fresh', manageUrl: 'https://auth.example/token/other' })
+    await pay('$w.example/bob', '2.50', deps)
+    expect(outgoingCreate.mock.calls[0][0].accessToken).toBe('fresh')
+  })
+
+  it('rotation failure maps to expired/revoked', async () => {
+    grant = { ...baseGrant, expiresAt: new Date(NOW.getTime() - 10_000).toISOString() }
+    rotate.mockRejectedValueOnce(clientError(401))
+    const p = pay('$w.example/bob', '2.50', deps)
+    await expect(p).rejects.toThrow(/expired or revoked/)
+    expect(outgoingCreate).not.toHaveBeenCalled()
+    await noSecrets(p.catch((e) => e))
+  })
+
+  it('401 then success rotates once and retries once', async () => {
+    outgoingCreate.mockRejectedValueOnce(clientError(401))
+    const r = await pay('$w.example/bob', '2.50', deps)
+    expect(rotate).toHaveBeenCalledTimes(1)
+    expect(outgoingCreate).toHaveBeenCalledTimes(2)
+    expect(outgoingCreate.mock.calls[1][0].accessToken).toBe('ROTATED-AT')
+    await noSecrets(Promise.resolve(r))
+  })
+
+  it('401 twice', async () => {
+    outgoingCreate.mockRejectedValue(clientError(401))
+    const p = pay('$w.example/bob', '2.50', deps)
+    await expect(p).rejects.toThrow(/expired or revoked/)
+    expect(outgoingCreate).toHaveBeenCalledTimes(2)
+    await noSecrets(p.catch((e) => e))
+  })
+
+  it('401 then 403 on retry maps via step 8', async () => {
+    outgoingCreate.mockRejectedValueOnce(clientError(401)).mockRejectedValueOnce(clientError(403))
+    await expect(pay('$w.example/bob', '2.50', deps)).rejects.toThrow(/more than what's left on the grant/)
+    expect(outgoingCreate).toHaveBeenCalledTimes(2)
+  })
+
+  it('403', async () => {
+    outgoingCreate.mockRejectedValue(clientError(403))
+    const p = pay('$w.example/bob', '2.50', deps)
+    await expect(p).rejects.toThrow(/more than what's left on the grant/)
+    expect(outgoingCreate).toHaveBeenCalledTimes(1)
+    await noSecrets(p.catch((e) => e))
+  })
+
+  it('other status', async () => {
+    outgoingCreate.mockRejectedValue(clientError(500))
+    await expect(pay('$w.example/bob', '2.50', deps)).rejects.toThrow('Payment failed: desc')
+    expect(outgoingCreate).toHaveBeenCalledTimes(1)
+  })
+
+  it('network error', async () => {
+    outgoingCreate.mockRejectedValue(new Error('ECONNRESET SECRET-AT'))
+    const p = pay('$w.example/bob', '2.50', deps)
+    await expect(p).rejects.toThrow(/state is unknown/)
+    expect(outgoingCreate).toHaveBeenCalledTimes(1)
+    await noSecrets(p.catch((e) => e))
+    expect(logs.at(-1).event).toBe('pay.failed')
+  })
+})
