@@ -106,6 +106,7 @@ describe('pay', () => {
     } catch (e) {
       text = (e as Error).message
     }
+    expect(text.length).toBeGreaterThan(2)
     for (const s of SECRETS) expect(text).not.toContain(s)
     expect(JSON.stringify(logs)).not.toMatch(/SECRET|ROTATED|fresh/)
   }
@@ -179,7 +180,7 @@ describe('pay', () => {
     const p = pay('$w.example/bob', '1', deps)
     await expect(p).rejects.toThrow(/Couldn't get a quote: desc/)
     expect(outgoingCreate).not.toHaveBeenCalled()
-    await noSecrets(p.catch((e) => e))
+    await noSecrets(p)
   })
 
   it('maps incoming payment failure to UserError', async () => {
@@ -215,7 +216,7 @@ describe('pay', () => {
     const p = pay('$w.example/bob', '2.50', deps)
     await expect(p).rejects.toThrow(/expired or revoked/)
     expect(outgoingCreate).not.toHaveBeenCalled()
-    await noSecrets(p.catch((e) => e))
+    await noSecrets(p)
   })
 
   it('401 then success rotates once and retries once', async () => {
@@ -232,7 +233,7 @@ describe('pay', () => {
     const p = pay('$w.example/bob', '2.50', deps)
     await expect(p).rejects.toThrow(/expired or revoked/)
     expect(outgoingCreate).toHaveBeenCalledTimes(2)
-    await noSecrets(p.catch((e) => e))
+    await noSecrets(p)
   })
 
   it('401 then 403 on retry maps via step 8', async () => {
@@ -246,11 +247,30 @@ describe('pay', () => {
     const p = pay('$w.example/bob', '2.50', deps)
     await expect(p).rejects.toThrow(/more than what's left on the grant/)
     expect(outgoingCreate).toHaveBeenCalledTimes(1)
-    await noSecrets(p.catch((e) => e))
+    await noSecrets(p)
+  })
+
+  it('pay.failed carries status and code from the cause', async () => {
+    outgoingCreate.mockRejectedValue(clientError(403))
+    await pay('$w.example/bob', '2.50', deps).catch(() => {})
+    expect(logs.at(-1)).toMatchObject({ event: 'pay.failed', status: 403, code: 'c' })
+    expect(JSON.stringify(logs)).not.toContain('boom')
+  })
+
+  it('quote failure logs status', async () => {
+    client.quote.create.mockRejectedValueOnce(clientError(500))
+    await pay('$w.example/bob', '1', deps).catch(() => {})
+    expect(logs.at(-1)).toMatchObject({ event: 'pay.failed', status: 500 })
+  })
+
+  it('5xx on outgoing create is state unknown, no retry', async () => {
+    outgoingCreate.mockRejectedValue(clientError(502))
+    await expect(pay('$w.example/bob', '2.50', deps)).rejects.toThrow(/state is unknown/)
+    expect(outgoingCreate).toHaveBeenCalledTimes(1)
   })
 
   it('other status', async () => {
-    outgoingCreate.mockRejectedValue(clientError(500))
+    outgoingCreate.mockRejectedValue(clientError(400))
     await expect(pay('$w.example/bob', '2.50', deps)).rejects.toThrow('Payment failed: desc')
     expect(outgoingCreate).toHaveBeenCalledTimes(1)
   })
@@ -260,7 +280,7 @@ describe('pay', () => {
     const p = pay('$w.example/bob', '2.50', deps)
     await expect(p).rejects.toThrow(/state is unknown/)
     expect(outgoingCreate).toHaveBeenCalledTimes(1)
-    await noSecrets(p.catch((e) => e))
+    await noSecrets(p)
     expect(logs.at(-1).event).toBe('pay.failed')
   })
 })

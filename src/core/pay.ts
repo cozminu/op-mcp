@@ -41,7 +41,11 @@ function errInfo(e: unknown): { status?: number; code?: string; description?: st
   if (e instanceof OpenPaymentsClientError) {
     return { status: e.status, code: e.code, description: e.description }
   }
-  if (e instanceof UserError) return { description: e.message }
+  if (e instanceof UserError) {
+    const c = e.cause
+    if (c instanceof OpenPaymentsClientError) return { status: c.status, code: c.code, description: e.message }
+    return { description: e.message }
+  }
   return {}
 }
 
@@ -94,7 +98,7 @@ export async function pay(walletAddress: string, amount: string, deps: PayDeps):
       incomingId = inc.id
     } catch (e) {
       if (e instanceof UserError) throw e
-      throw new UserError(`Couldn't create an incoming payment at ${receiverUrl}: ${describe(e)}`)
+      throw new UserError(`Couldn't create an incoming payment at ${receiverUrl}: ${describe(e)}`, { cause: e })
     }
 
     let quoteId: string
@@ -116,7 +120,7 @@ export async function pay(walletAddress: string, amount: string, deps: PayDeps):
       quoteId = q.id
     } catch (e) {
       if (e instanceof UserError) throw e
-      throw new UserError(`Couldn't get a quote: ${describe(e)}`)
+      throw new UserError(`Couldn't get a quote: ${describe(e)}`, { cause: e })
     }
 
     const rotate = async (current: StoredGrant): Promise<StoredGrant> => {
@@ -164,14 +168,16 @@ export async function pay(walletAddress: string, amount: string, deps: PayDeps):
       if (e instanceof OpenPaymentsClientError && e.status === 403) {
         throw new UserError(
           "Payment was refused: it's more than what's left on the grant, or the grant was revoked. Run `op-mcp grant` for a new one.",
+          { cause: e },
         )
       }
-      if (!(e instanceof OpenPaymentsClientError) || e.status === undefined) {
+      if (!(e instanceof OpenPaymentsClientError) || e.status === undefined || e.status >= 500) {
         throw new UserError(
           "Payment request didn't get a response, so its state is unknown. Check the wallet before trying again.",
+          { cause: e },
         )
       }
-      throw new UserError(`Payment failed: ${describe(e)}`)
+      throw new UserError(`Payment failed: ${describe(e)}`, { cause: e })
     }
 
     const result: PayResult = {
