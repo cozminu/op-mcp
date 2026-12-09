@@ -34,11 +34,11 @@ describe('stdio e2e', () => {
     try {
       await client.connect(transport)
       const tools = (await client.listTools()).tools.map((t) => t.name).sort()
-      expect(tools).toEqual(['list_contacts', 'pay'])
+      expect(tools).toEqual(['pay', 'search_contacts'])
 
-      const lc = await client.callTool({ name: 'list_contacts', arguments: {} })
+      const lc = await client.callTool({ name: 'search_contacts', arguments: { query: 'bob' } })
       const lcText = (lc.content as { text: string }[])[0]!.text
-      expect(JSON.parse(lcText)[0].name).toBe('Bob')
+      expect(JSON.parse(lcText).contacts[0].name).toBe('Bob')
 
       const p = await client.callTool({ name: 'pay', arguments: { wallet_address: '$r.example/bob', amount: '1' } })
       expect(p.isError).toBe(true)

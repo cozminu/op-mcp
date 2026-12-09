@@ -36,7 +36,7 @@ describe('mcp server', () => {
   it('lists tools', async () => {
     const c = await connect()
     const names = (await c.listTools()).tools.map((t) => t.name).sort()
-    expect(names).toEqual(['list_contacts', 'pay'])
+    expect(names).toEqual(['pay', 'search_contacts'])
   })
 
   it('mentions currency in pay description when known', async () => {
@@ -52,10 +52,50 @@ describe('mcp server', () => {
     expect(pay.description).toContain('receiveAmount')
   })
 
-  it('list_contacts returns JSON', async () => {
+  it('search_contacts returns matches only', async () => {
+    const c = await connect({
+      listContacts: async () => [
+        { name: 'Bob', walletAddress: 'https://r.example/bob', assetCode: 'USD' },
+        { name: 'Alice', walletAddress: 'https://r.example/alice', assetCode: 'USD' },
+      ],
+    })
+    const r = await c.callTool({ name: 'search_contacts', arguments: { query: 'bob' } })
+    expect(JSON.parse(text(r))).toEqual({
+      contacts: [{ name: 'Bob', walletAddress: 'https://r.example/bob', assetCode: 'USD' }],
+    })
+  })
+
+  it('search_contacts adds a note when results are capped', async () => {
+    const many = Array.from({ length: 11 }, (_, i) => ({
+      name: `Bob${i}`,
+      walletAddress: `https://r.example/b${i}`,
+      assetCode: 'USD',
+    }))
+    const c = await connect({ listContacts: async () => many })
+    const body = JSON.parse(text(await c.callTool({ name: 'search_contacts', arguments: { query: 'bob' } })))
+    expect(body.contacts).toHaveLength(10)
+    expect(body.note).toMatch(/more specific/)
+  })
+
+  it('search_contacts with no contacts returns empty list', async () => {
+    const c = await connect({ listContacts: async () => [] })
+    const r = await c.callTool({ name: 'search_contacts', arguments: { query: 'bob' } })
+    expect(r.isError).toBeFalsy()
+    expect(JSON.parse(text(r))).toEqual({ contacts: [] })
+  })
+
+  it('search_contacts rejects a blank query', async () => {
     const c = await connect()
-    const r = await c.callTool({ name: 'list_contacts', arguments: {} })
-    expect(JSON.parse(text(r))[0].name).toBe('Bob')
+    const r = await c.callTool({ name: 'search_contacts', arguments: { query: '  ' } })
+    expect(r.isError).toBe(true)
+    expect(text(r)).toMatch(/name or wallet address/)
+  })
+
+  it('search_contacts description says to search before pay', async () => {
+    const c = await connect()
+    const t = (await c.listTools()).tools.find((x) => x.name === 'search_contacts')!
+    expect(t.description).toContain('pay')
+    expect(t.description).toMatch(/ask the user/i)
   })
 
   it('pay forwards args and returns result', async () => {

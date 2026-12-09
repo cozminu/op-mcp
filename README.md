@@ -1,6 +1,6 @@
 # op-mcp
 
-op-mcp is a CLI and MCP server that lets an AI agent send Open Payments payments from your wallet. You approve a spending limit once (a grant, optionally repeating, e.g. 20 per week). The agent can then call `pay` and `list_contacts`, and can't spend beyond that limit.
+op-mcp is a CLI and MCP server that lets an AI agent send Open Payments payments from your wallet. You approve a spending limit once (a grant, optionally repeating, e.g. 20 per week). The agent can then call `pay` and `search_contacts`, and can't spend beyond that limit.
 
 ## Install
 
@@ -71,7 +71,7 @@ Claude Code:
 claude mcp add op-mcp -- op-mcp mcp
 ```
 
-Tools: `list_contacts` and `pay` (wallet address or `$pointer`, plus an amount in your wallet's currency). Network fees come out of that amount, so the recipient can get less than you're debited. `pay` waits up to 20 seconds for the money to reach the recipient, marks the recipient's incoming payment as completed, and returns `status`: `completed`, `failed`, or `processing` (still in flight after 20 seconds; check the wallet before paying again). If the payment fails or is refused, the recipient's incoming payment is closed too, so it doesn't show as pending; anything left over expires after 10 minutes. An amount bigger than the grant's total limit is rejected before anything is sent.
+Tools: `search_contacts` (finds saved contacts by name or wallet address, at most 10 results) and `pay` (wallet address or `$pointer`, plus an amount in your wallet's currency). Network fees come out of that amount, so the recipient can get less than you're debited. `pay` waits up to 20 seconds for the money to reach the recipient, marks the recipient's incoming payment as completed, and returns `status`: `completed`, `failed`, or `processing` (still in flight after 20 seconds; check the wallet before paying again). If the payment fails or is refused, the recipient's incoming payment is closed too, so it doesn't show as pending; anything left over expires after 10 minutes. An amount bigger than the grant's total limit is rejected before anything is sent.
 
 ## Files
 

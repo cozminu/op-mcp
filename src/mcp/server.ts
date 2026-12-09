@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import type { Logger } from 'pino'
-import type { Contact } from '../core/contacts.js'
+import { SEARCH_LIMIT, searchContacts, type Contact } from '../core/contacts.js'
 import { UserError } from '../core/errors.js'
 import type { PayResult } from '../core/pay.js'
 
@@ -31,13 +31,22 @@ export function createMcpServer(deps: McpDeps): McpServer {
     }
   }
 
+  const note = `More than ${SEARCH_LIMIT} contacts match. Ask the user for a more specific name and search again.`
   server.registerTool(
-    'list_contacts',
+    'search_contacts',
     {
       description:
-        "List the user's saved contacts (name, wallet address, currency). Use this to resolve a person's name to a wallet address before calling pay.",
+        "Search the user's saved contacts by name or wallet address (case-insensitive, partial match). " +
+        `Returns at most ${SEARCH_LIMIT} contacts (name, wallet address, currency). ` +
+        "Use this to resolve a person's name to a wallet address before calling pay. " +
+        'If more than one contact matches, ask the user which one they mean.',
+      inputSchema: { query: z.string() },
     },
-    () => run('list_contacts', () => deps.listContacts()),
+    ({ query }) =>
+      run('search_contacts', async () => {
+        const { contacts, more } = searchContacts(await deps.listContacts(), query)
+        return more ? { contacts, note } : { contacts }
+      }),
   )
 
   const currency = deps.assetCode ? `, e.g. "2.50" ${deps.assetCode}` : ''
