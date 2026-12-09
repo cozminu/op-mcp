@@ -5,6 +5,7 @@ import type { Config } from '../core/config.js'
 import { interactHash, type ConsentServer } from '../core/consent.js'
 import { UserError } from '../core/errors.js'
 import { expiresAtFrom, loadGrant, saveGrant, type StoredGrant } from '../core/grant-store.js'
+import { DURATION_RE } from '../core/interval.js'
 import type { OpClient } from '../core/op-client.js'
 
 export interface GrantDeps {
@@ -17,8 +18,6 @@ export interface GrantDeps {
   now: () => Date
   randomNonce: () => string
 }
-
-const DURATION_RE = /^P(?=\d|T\d)(?:\d+Y)?(?:\d+M)?(?:\d+W)?(?:\d+D)?(?:T(?=\d)(?:\d+H)?(?:\d+M)?(?:\d+S)?)?$/
 
 export function buildInterval(duration: string, now: Date): string {
   if (!DURATION_RE.test(duration)) {
