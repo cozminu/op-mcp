@@ -61,8 +61,8 @@ describe('pay', () => {
       failed: false,
       debitAmount: { value: '250', assetCode: 'USD', assetScale: 2 },
       receiveAmount: { value: '250', assetCode: 'USD', assetScale: 2 },
-      sentAmount: { value: '250', assetCode: 'USD', assetScale: 2 },
-      grantSpentDebitAmount: { value: '1250', assetCode: 'USD', assetScale: 2 },
+      sentAmount: { value: '0', assetCode: 'USD', assetScale: 2 },
+      grantSpentDebitAmount: { value: '1000', assetCode: 'USD', assetScale: 2 },
     }))
     rotate = vi.fn(async () => ({
       access_token: { value: 'ROTATED-AT', manage: 'https://auth.example/token/2', expires_in: 600 },
@@ -81,9 +81,27 @@ describe('pay', () => {
           continue: { uri: 'c', access_token: { value: 'x' } },
         })),
       },
-      incomingPayment: { create: vi.fn(async () => ({ id: 'https://rrs.example/in/1' })) },
+      incomingPayment: {
+        create: vi.fn(async () => ({ id: 'https://rrs.example/in/1' })),
+        get: vi.fn(async () => ({
+          id: 'https://rrs.example/in/1',
+          completed: false,
+          receivedAmount: { value: '250', assetCode: 'USD', assetScale: 2 },
+        })),
+        complete: vi.fn(async () => ({ id: 'https://rrs.example/in/1', completed: true })),
+      },
       quote: { create: vi.fn(async () => ({ id: 'https://rs.example/q/1' })) },
-      outgoingPayment: { create: outgoingCreate },
+      outgoingPayment: {
+        create: outgoingCreate,
+        get: vi.fn(async () => ({
+          id: 'https://rs.example/op/1',
+          failed: false,
+          debitAmount: { value: '250', assetCode: 'USD', assetScale: 2 },
+          receiveAmount: { value: '250', assetCode: 'USD', assetScale: 2 },
+          sentAmount: { value: '250', assetCode: 'USD', assetScale: 2 },
+          grantSpentDebitAmount: { value: '1250', assetCode: 'USD', assetScale: 2 },
+        })),
+      },
       token: { rotate },
     }
     saveRotated = vi.fn(async (_prev: string, t: any) => ({ ...grant!, ...t }))
@@ -94,6 +112,8 @@ describe('pay', () => {
       loadGrant: async () => grant,
       saveRotatedToken: saveRotated as any,
       now: () => NOW,
+      sleep: async () => {},
+      settle: { intervalMs: 1, timeoutMs: 3 },
     }
     const capture = (level: string) => (o: any) => logs.push({ level, ...o })
     deps.logger = { info: capture('info'), warn: capture('warn'), error: capture('error') } as any
@@ -150,10 +170,74 @@ describe('pay', () => {
       receiveAmount: '2.50 USD',
       sentAmount: '2.50 USD',
       failed: false,
+      status: 'completed',
       grantSpent: '12.50 USD',
       grantLimit: '50.00 USD',
     })
     expect(logs.map((l) => l.event)).toEqual(['pay.started', 'pay.succeeded'])
+    await noSecrets(Promise.resolve(r))
+  })
+
+  it('asks the receiver for create, read and complete', async () => {
+    await pay('$w.example/bob', '2.50', deps)
+    expect(client.grant.request).toHaveBeenCalledWith(
+      { url: 'https://rauth.example' },
+      { access_token: { access: [{ type: 'incoming-payment', actions: ['create', 'read', 'complete'] }] } },
+    )
+  })
+
+  it('waits for the money to arrive, then marks the incoming payment complete', async () => {
+    client.incomingPayment.get
+      .mockResolvedValueOnce({ completed: false, receivedAmount: { value: '0', assetCode: 'USD', assetScale: 2 } })
+      .mockResolvedValueOnce({ completed: false, receivedAmount: { value: '250', assetCode: 'USD', assetScale: 2 } })
+    const r = await pay('$w.example/bob', '2.50', deps)
+    expect(r.status).toBe('completed')
+    expect(r.sentAmount).toBe('2.50 USD')
+    expect(client.incomingPayment.get).toHaveBeenCalledTimes(2)
+    expect(client.incomingPayment.get).toHaveBeenCalledWith({ url: 'https://rrs.example/in/1', accessToken: 'tok-incoming-payment' })
+    expect(client.outgoingPayment.get).toHaveBeenCalledWith({ url: 'https://rs.example/op/1', accessToken: 'SECRET-AT' })
+    expect(client.incomingPayment.complete).toHaveBeenCalledWith({ url: 'https://rrs.example/in/1', accessToken: 'tok-incoming-payment' })
+    expect(logs.find((l) => l.event === 'pay.succeeded')).toMatchObject({ status: 'completed' })
+  })
+
+  it('is processing when the money has not arrived before the timeout', async () => {
+    client.incomingPayment.get.mockResolvedValue({ completed: false, receivedAmount: { value: '0', assetCode: 'USD', assetScale: 2 } })
+    const r = await pay('$w.example/bob', '2.50', deps)
+    expect(r.status).toBe('processing')
+    expect(client.incomingPayment.get).toHaveBeenCalledTimes(3)
+    expect(client.incomingPayment.complete).not.toHaveBeenCalled()
+  })
+
+  it('is failed when the outgoing payment fails while waiting', async () => {
+    client.outgoingPayment.get.mockResolvedValue({ ...(await outgoingCreate()), failed: true })
+    outgoingCreate.mockClear()
+    const r = await pay('$w.example/bob', '2.50', deps)
+    expect(r.status).toBe('failed')
+    expect(r.failed).toBe(true)
+    expect(client.incomingPayment.complete).not.toHaveBeenCalled()
+  })
+
+  it('is failed without waiting when create already reports failed', async () => {
+    outgoingCreate.mockResolvedValueOnce({ ...(await outgoingCreate()), failed: true })
+    const r = await pay('$w.example/bob', '2.50', deps)
+    expect(r.status).toBe('failed')
+    expect(client.outgoingPayment.get).not.toHaveBeenCalled()
+  })
+
+  it('a polling error after create still returns the payment, as processing', async () => {
+    client.outgoingPayment.get.mockRejectedValue(clientError(500))
+    const r = await pay('$w.example/bob', '2.50', deps)
+    expect(r.status).toBe('processing')
+    expect(r.outgoingPaymentId).toBe('https://rs.example/op/1')
+    expect(logs.some((l) => l.event === 'pay.poll_failed' && l.status === 500)).toBe(true)
+    await noSecrets(Promise.resolve(r))
+  })
+
+  it('a failure to mark complete still reports completed', async () => {
+    client.incomingPayment.complete.mockRejectedValue(clientError(403))
+    const r = await pay('$w.example/bob', '2.50', deps)
+    expect(r.status).toBe('completed')
+    expect(logs.some((l) => l.event === 'pay.complete_failed' && l.status === 403)).toBe(true)
     await noSecrets(Promise.resolve(r))
   })
 
@@ -164,6 +248,13 @@ describe('pay', () => {
       debitAmount: { value: '250', assetCode: 'USD', assetScale: 2 },
       receiveAmount: { value: '250', assetCode: 'USD', assetScale: 2 },
       sentAmount: { value: '0', assetCode: 'USD', assetScale: 2 },
+    })
+    client.outgoingPayment.get.mockResolvedValue({
+      id: 'x',
+      failed: false,
+      debitAmount: { value: '250', assetCode: 'USD', assetScale: 2 },
+      receiveAmount: { value: '250', assetCode: 'USD', assetScale: 2 },
+      sentAmount: { value: '250', assetCode: 'USD', assetScale: 2 },
     })
     expect((await pay('$w.example/bob', '2.50', deps)).grantSpent).toBeNull()
   })

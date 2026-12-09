@@ -47,7 +47,9 @@ export function createMcpServer(deps: McpDeps): McpServer {
       description:
         `Send money from the user's wallet to an Open Payments wallet address (https://... or $...). ` +
         `amount is a decimal string in the sender's currency${currency}, and is the amount debited from the sender. ` +
-        `Spending is capped by a limit the user approved; if the limit is used up, tell the user to run \`op-mcp grant\`.`,
+        `Spending is capped by a limit the user approved; if the limit is used up, tell the user to run \`op-mcp grant\`. ` +
+        `Waits up to 20 seconds for the money to arrive. status is "completed" (the recipient has it), "failed", ` +
+        `or "processing" (still in flight: don't pay again, tell the user to check their wallet).`,
       inputSchema: { wallet_address: z.string(), amount: z.string() },
     },
     ({ wallet_address, amount }) => run('pay', () => deps.pay(wallet_address, amount)),

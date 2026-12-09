@@ -14,7 +14,12 @@ export interface PayDeps {
   loadGrant: () => Promise<StoredGrant | undefined>
   saveRotatedToken: typeof saveRotatedToken
   now: () => Date
+  /** Defaults: real timers, poll every second for up to 20 seconds. */
+  sleep?: (ms: number) => Promise<void>
+  settle?: { intervalMs: number; timeoutMs: number }
 }
+
+export type PayStatus = 'completed' | 'failed' | 'processing'
 
 export interface PayResult {
   outgoingPaymentId: string
@@ -23,11 +28,23 @@ export interface PayResult {
   receiveAmount: string
   sentAmount: string
   failed: boolean
+  status: PayStatus
   grantSpent: string | null
   grantLimit: string
 }
 
 type Amount = { value: string; assetCode: string; assetScale: number }
+type PaymentView = {
+  id: string
+  failed: boolean
+  debitAmount: Amount
+  receiveAmount: Amount
+  sentAmount: Amount
+  grantSpentDebitAmount?: Amount
+}
+
+const DEFAULT_SETTLE = { intervalMs: 1_000, timeoutMs: 20_000 }
+const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 const ROTATE_WINDOW_MS = 30_000
 const EXPIRED_MSG = 'Grant is expired or revoked. Run `op-mcp grant` for a new one.'
@@ -90,12 +107,14 @@ export async function pay(walletAddress: string, amount: string, deps: PayDeps):
     }
 
     let incomingId: string
+    let incomingToken: string
     try {
       const g = await client.grant.request(
         { url: receiver.authServer },
-        { access_token: { access: [{ type: 'incoming-payment', actions: ['create', 'read'] }] } },
+        { access_token: { access: [{ type: 'incoming-payment', actions: ['create', 'read', 'complete'] }] } },
       )
       if (!isFinalizedGrantWithAccessToken(g)) throw new UserError('Receiver wallet did not issue an access token.')
+      incomingToken = g.access_token.value
       const inc = await client.incomingPayment.create(
         { url: receiver.resourceServer, accessToken: g.access_token.value },
         { walletAddress: receiver.id },
@@ -154,7 +173,7 @@ export async function pay(walletAddress: string, amount: string, deps: PayDeps):
         { walletAddress: sender.id, quoteId },
       )
 
-    let payment
+    let payment: PaymentView
     try {
       try {
         payment = await create(grant)
@@ -186,6 +205,9 @@ export async function pay(walletAddress: string, amount: string, deps: PayDeps):
     }
 
     // The payment exists now; nothing below may throw (a retry would pay twice).
+    const settled = await settle(payment, grant.accessToken)
+    payment = settled.payment
+    const status = settled.status
     let grantLimit = 'unknown'
     try {
       grantLimit = fmt(grant.limit)
@@ -199,6 +221,7 @@ export async function pay(walletAddress: string, amount: string, deps: PayDeps):
       receiveAmount: fmt(payment.receiveAmount),
       sentAmount: fmt(payment.sentAmount),
       failed: payment.failed,
+      status,
       grantSpent: payment.grantSpentDebitAmount ? fmt(payment.grantSpentDebitAmount) : null,
       grantLimit,
     }
@@ -210,7 +233,41 @@ export async function pay(walletAddress: string, amount: string, deps: PayDeps):
       receiveAmount: result.receiveAmount,
       sentAmount: result.sentAmount,
       failed: result.failed,
+      status,
     })
     return result
+
+    /**
+     * Poll until the receiver has the money (then close its incoming payment), the
+     * outgoing payment fails, or the timeout passes. Never throws.
+     */
+    async function settle(created: PaymentView, accessToken: string): Promise<{ payment: PaymentView; status: PayStatus }> {
+      if (created.failed) return { payment: created, status: 'failed' }
+      const { intervalMs, timeoutMs } = d.settle ?? DEFAULT_SETTLE
+      const sleep = d.sleep ?? realSleep
+      const target = BigInt(created.receiveAmount.value)
+      let current = created
+      try {
+        for (let i = 0; i < Math.max(1, Math.ceil(timeoutMs / intervalMs)); i++) {
+          await sleep(intervalMs)
+          current = await client.outgoingPayment.get({ url: created.id, accessToken })
+          if (current.failed) return { payment: current, status: 'failed' }
+          const inc = await client.incomingPayment.get({ url: incomingId, accessToken: incomingToken })
+          if (inc.completed || BigInt(inc.receivedAmount.value) >= target) {
+            if (!inc.completed) {
+              try {
+                await client.incomingPayment.complete({ url: incomingId, accessToken: incomingToken })
+              } catch (e) {
+                logger.warn({ event: 'pay.complete_failed', outgoingPaymentId: created.id, ...errInfo(e) })
+              }
+            }
+            return { payment: current, status: 'completed' }
+          }
+        }
+      } catch (e) {
+        logger.warn({ event: 'pay.poll_failed', outgoingPaymentId: created.id, ...errInfo(e) })
+      }
+      return { payment: current, status: 'processing' }
+    }
   }
 }
