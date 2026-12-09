@@ -47,6 +47,7 @@ export function createMcpServer(deps: McpDeps): McpServer {
       description:
         `Send money from the user's wallet to an Open Payments wallet address (https://... or $...). ` +
         `amount is a decimal string in the sender's currency${currency}, and is the amount debited from the sender. ` +
+        `Network fees come out of that amount, so receiveAmount (what the recipient gets) can be lower than debitAmount; that's expected, not an error. ` +
         `Spending is capped by a limit the user approved; if the limit is used up, tell the user to run \`op-mcp grant\`. ` +
         `Waits up to 20 seconds for the money to arrive. status is "completed" (the recipient has it), "failed", ` +
         `or "processing" (still in flight: don't pay again, tell the user to check their wallet).`,

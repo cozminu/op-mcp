@@ -45,6 +45,13 @@ describe('mcp server', () => {
     expect(pay.description).toContain('USD')
   })
 
+  it('explains network fees in pay description', async () => {
+    const c = await connect({})
+    const pay = (await c.listTools()).tools.find((t) => t.name === 'pay')!
+    expect(pay.description).toMatch(/fees/)
+    expect(pay.description).toContain('receiveAmount')
+  })
+
   it('list_contacts returns JSON', async () => {
     const c = await connect()
     const r = await c.callTool({ name: 'list_contacts', arguments: {} })
