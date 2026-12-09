@@ -354,6 +354,7 @@ describe('pay', () => {
     outgoingCreate.mockRejectedValue(clientError(403))
     const p = pay('$w.example/bob', '2.50', deps)
     await expect(p).rejects.toThrow(/more than what's left on the grant/)
+    await expect(p).rejects.toThrow(/time period has ended/)
     expect(outgoingCreate).toHaveBeenCalledTimes(1)
     await noSecrets(p)
   })

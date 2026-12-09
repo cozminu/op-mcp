@@ -191,7 +191,7 @@ export async function pay(walletAddress: string, amount: string, deps: PayDeps):
       if (e instanceof UserError) throw e
       if (e instanceof OpenPaymentsClientError && e.status === 403) {
         throw new UserError(
-          "Payment was refused: it's more than what's left on the grant, or the grant was revoked. Run `op-mcp grant` for a new one.",
+          "Payment was refused: it's more than what's left on the grant, the grant's time period has ended, or the grant was revoked. Run `op-mcp grant` for a new one.",
           { cause: e },
         )
       }

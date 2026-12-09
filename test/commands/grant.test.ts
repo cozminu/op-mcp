@@ -35,6 +35,24 @@ describe('buildInterval', () => {
   })
 })
 
+describe('buildInterval with --for', () => {
+  it('bounds to whole intervals', () => {
+    expect(buildInterval('P1D', NOW, 'P365D')).toBe('R364/2026-12-08T00:00:00.000Z/P1D')
+  })
+  it('one interval is R0', () => {
+    expect(buildInterval('P1W', NOW, 'P1W')).toBe('R0/2026-12-08T00:00:00.000Z/P1W')
+  })
+  it('rounds down', () => {
+    expect(buildInterval('P1W', NOW, 'P1M')).toBe('R3/2026-12-08T00:00:00.000Z/P1W')
+  })
+  it('rejects invalid --for', () => {
+    expect(() => buildInterval('P1D', NOW, '365 days')).toThrow(UserError)
+  })
+  it('rejects --for shorter than one interval', () => {
+    expect(() => buildInterval('P1W', NOW, 'P3D')).toThrow(/shorter than one interval/)
+  })
+})
+
 describe('runGrant', () => {
   const saved = process.env.OP_MCP_HOME
   let tmp: string
@@ -189,6 +207,18 @@ describe('runGrant', () => {
     expect(startSpy).not.toHaveBeenCalled()
   })
 
+  it('sends a bounded interval with --for', async () => {
+    await runGrant({ limit: '10', interval: 'P1D', forDuration: 'P365D', timeoutMs: 1000 }, deps())
+    expect(requestArgs.access_token.access[0].limits.interval).toBe('R364/2026-12-08T00:00:00.000Z/P1D')
+  })
+
+  it('--for without --interval fails before starting the server', async () => {
+    await expect(runGrant({ limit: '10', forDuration: 'P365D', timeoutMs: 1000 }, deps())).rejects.toThrow(
+      /--for needs --interval/,
+    )
+    expect(startSpy).not.toHaveBeenCalled()
+  })
+
   it('closes the server when consent is rejected', async () => {
     rejectConsent = true
     await expect(runGrant({ limit: '50', timeoutMs: 1000 }, deps())).rejects.toThrow(/rejected/)
@@ -208,6 +238,13 @@ describe('formatGrantSummary', () => {
   })
   it('marks expired', () => {
     expect(formatGrantSummary({ ...oldGrant, expiresAt: '2026-12-01T00:00:00.000Z' }, NOW)).toContain('(expired)')
+  })
+  it('shows the end of a bounded grant', () => {
+    const s = formatGrantSummary({ ...oldGrant, interval: 'R364/2026-12-08T00:00:00.000Z/P1D' }, NOW)
+    expect(s).toContain('Ends:     2027-12-08T00:00:00.000Z')
+  })
+  it.each([null, 'R/2026-12-08T00:00:00.000Z/P1D', 'garbage'])('no Ends line for %s', (interval) => {
+    expect(formatGrantSummary({ ...oldGrant, interval }, NOW)).not.toContain('Ends:')
   })
   it('handles missing grant', () => {
     expect(formatGrantSummary(undefined, NOW)).toBe('No grant saved. Run `op-mcp grant --limit <amount>`.')

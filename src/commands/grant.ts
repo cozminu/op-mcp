@@ -5,7 +5,7 @@ import type { Config } from '../core/config.js'
 import { interactHash, type ConsentServer } from '../core/consent.js'
 import { UserError } from '../core/errors.js'
 import { expiresAtFrom, loadGrant, saveGrant, type StoredGrant } from '../core/grant-store.js'
-import { DURATION_RE } from '../core/interval.js'
+import { countIntervals, DURATION_RE, intervalEnd } from '../core/interval.js'
 import type { OpClient } from '../core/op-client.js'
 
 export interface GrantDeps {
@@ -19,15 +19,23 @@ export interface GrantDeps {
   randomNonce: () => string
 }
 
-export function buildInterval(duration: string, now: Date): string {
+/** Without forDuration the limit repeats forever; with it, only whole intervals that fit in it. */
+export function buildInterval(duration: string, now: Date, forDuration?: string): string {
   if (!DURATION_RE.test(duration)) {
     throw new UserError(`Invalid interval "${duration}". Use an ISO 8601 duration like P1W, P1D, PT12H or P1M.`)
   }
-  return `R/${now.toISOString()}/${duration}`
+  if (forDuration === undefined) return `R/${now.toISOString()}/${duration}`
+  if (!DURATION_RE.test(forDuration)) {
+    throw new UserError(`Invalid --for "${forDuration}". Use an ISO 8601 duration like P365D, P1Y or P6M.`)
+  }
+  const { count } = countIntervals(now, duration, forDuration)
+  if (count === 0) throw new UserError(`--for ${forDuration} is shorter than one interval (${duration}).`)
+  // Rafiki reads R<n> as n+1 intervals.
+  return `R${count - 1}/${now.toISOString()}/${duration}`
 }
 
 export async function runGrant(
-  opts: { limit: string; interval?: string; timeoutMs: number },
+  opts: { limit: string; interval?: string; forDuration?: string; timeoutMs: number },
   deps: GrantDeps,
 ): Promise<StoredGrant> {
   const { client, config, logger } = deps
@@ -36,7 +44,10 @@ export async function runGrant(
   const { assetCode, assetScale } = wallet
 
   const limit = toMinorUnits(opts.limit, assetScale)
-  const interval = opts.interval ? buildInterval(opts.interval, deps.now()) : undefined
+  if (opts.forDuration !== undefined && !opts.interval) {
+    throw new UserError('--for needs --interval, e.g. --interval P1D --for P365D.')
+  }
+  const interval = opts.interval ? buildInterval(opts.interval, deps.now(), opts.forDuration) : undefined
 
   const server = await deps.startConsentServer()
   try {
@@ -135,10 +146,12 @@ export function formatGrantSummary(g: StoredGrant | undefined, now: Date): strin
   if (!g) return 'No grant saved. Run `op-mcp grant --limit <amount>`.'
   const expired = g.expiresAt !== null && new Date(g.expiresAt).getTime() <= now.getTime()
   const expiry = g.expiresAt === null ? 'no expiry' : `${g.expiresAt}${expired ? ' (expired)' : ''}`
+  const ends = intervalEnd(g.interval)
   return [
     `Wallet:   ${g.walletAddress}`,
     `Limit:    ${fromMinorUnits(g.limit.value, g.limit.assetScale)} ${g.limit.assetCode}`,
     `Interval: ${g.interval ?? 'none'}`,
+    ...(ends ? [`Ends:     ${ends.toISOString()}`] : []),
     `Expires:  ${expiry}`,
   ].join('\n')
 }

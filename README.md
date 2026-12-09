@@ -23,6 +23,14 @@ npm install && npm run build && npm link
    op-mcp grant --limit 20 --interval P1W
    ```
 
+   To stop after a set time, add `--for`. This allows 10 per day for 365 days:
+
+   ```
+   op-mcp grant --limit 10 --interval P1D --for P365D
+   ```
+
+   If `--for` isn't a whole number of intervals, it's rounded down and the real end date is printed.
+
    `op-mcp grant --show` prints the saved grant.
 
 4. Add people you want to pay:

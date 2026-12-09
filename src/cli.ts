@@ -42,9 +42,10 @@ export function buildProgram(): Command {
     .description('Request and save an outgoing-payment grant, or show the saved one')
     .option('--limit <amount>', 'spending limit, e.g. 50.00')
     .option('--interval <duration>', 'repeat the limit every ISO 8601 duration, e.g. P1W')
+    .option('--for <duration>', 'stop the repeating limit after this ISO 8601 duration, e.g. P365D')
     .option('--timeout <seconds>', 'seconds to wait for approval', '300')
     .option('--show', 'show the saved grant')
-    .action(async (opts: { limit?: string; interval?: string; timeout: string; show?: boolean }) => {
+    .action(async (opts: { limit?: string; interval?: string; for?: string; timeout: string; show?: boolean }) => {
       const print = (s: string) => process.stdout.write(s + '\n')
       if (opts.show) {
         print(formatGrantSummary(await loadGrant(), new Date()))
@@ -58,7 +59,7 @@ export function buildProgram(): Command {
       const logger = createLogger()
       const config = await loadConfig()
       await runGrant(
-        { limit: opts.limit, interval: opts.interval, timeoutMs: Number(opts.timeout) * 1000 },
+        { limit: opts.limit, interval: opts.interval, forDuration: opts.for, timeoutMs: Number(opts.timeout) * 1000 },
         {
           client: await createOpClient(config, logger),
           config,
