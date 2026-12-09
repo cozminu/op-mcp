@@ -139,6 +139,22 @@ export async function pay(walletAddress: string, amount: string, deps: PayDeps):
       throw new UserError(`Couldn't create an incoming payment at ${receiverUrl}: ${describe(e)}`, { cause: e })
     }
 
+    let incomingClosed = false
+    /**
+     * Mark the incoming payment completed so the receiver stops seeing it as pending.
+     * Only for failures where no money can still be moving. At most once; never throws.
+     */
+    async function closeIncoming(reason: 'quote_failed' | 'grant_expired' | 'payment_refused' | 'payment_failed') {
+      if (incomingClosed) return
+      incomingClosed = true
+      try {
+        await client.incomingPayment.complete({ url: incomingId, accessToken: incomingToken })
+        logger.info({ event: 'pay.incoming_closed', reason })
+      } catch (e) {
+        logger.warn({ event: 'pay.incoming_close_failed', reason, ...errInfo(e) })
+      }
+    }
+
     let quoteId: string
     try {
       const g = await client.grant.request(
@@ -157,6 +173,7 @@ export async function pay(walletAddress: string, amount: string, deps: PayDeps):
       )
       quoteId = q.id
     } catch (e) {
+      await closeIncoming('quote_failed')
       if (e instanceof UserError) throw e
       throw new UserError(`Couldn't get a quote: ${describe(e)}`, { cause: e })
     }
@@ -173,6 +190,7 @@ export async function pay(walletAddress: string, amount: string, deps: PayDeps):
         return next
       } catch (e) {
         logger.warn({ event: 'token.rotate_failed', ...errInfo(e) })
+        await closeIncoming('grant_expired')
         throw new UserError(EXPIRED_MSG)
       }
     }
@@ -202,7 +220,12 @@ export async function pay(walletAddress: string, amount: string, deps: PayDeps):
         }
       }
     } catch (e) {
-      if (e instanceof UserError) throw e
+      if (e instanceof UserError) {
+        await closeIncoming('grant_expired')
+        throw e
+      }
+      const known = e instanceof OpenPaymentsClientError && e.status !== undefined && e.status < 500
+      if (known) await closeIncoming('payment_refused')
       if (e instanceof OpenPaymentsClientError && e.status === 403) {
         throw new UserError(
           "Payment was refused: it's more than what's left on the grant, the grant's time period has ended, or the grant was revoked. Run `op-mcp grant` for a new one.",
@@ -256,7 +279,10 @@ export async function pay(walletAddress: string, amount: string, deps: PayDeps):
      * outgoing payment fails, or the timeout passes. Never throws.
      */
     async function settle(created: PaymentView, accessToken: string): Promise<{ payment: PaymentView; status: PayStatus }> {
-      if (created.failed) return { payment: created, status: 'failed' }
+      if (created.failed) {
+        await closeIncoming('payment_failed')
+        return { payment: created, status: 'failed' }
+      }
       const { intervalMs, timeoutMs } = d.settle ?? DEFAULT_SETTLE
       const sleep = d.sleep ?? realSleep
       const target = BigInt(created.receiveAmount.value)
@@ -265,7 +291,10 @@ export async function pay(walletAddress: string, amount: string, deps: PayDeps):
         for (let i = 0; i < Math.max(1, Math.ceil(timeoutMs / intervalMs)); i++) {
           await sleep(intervalMs)
           current = await client.outgoingPayment.get({ url: created.id, accessToken })
-          if (current.failed) return { payment: current, status: 'failed' }
+          if (current.failed) {
+            await closeIncoming('payment_failed')
+            return { payment: current, status: 'failed' }
+          }
           const inc = await client.incomingPayment.get({ url: incomingId, accessToken: incomingToken })
           if (inc.completed || BigInt(inc.receivedAmount.value) >= target) {
             if (!inc.completed) {

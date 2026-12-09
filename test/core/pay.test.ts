@@ -22,6 +22,8 @@ const baseGrant: StoredGrant = {
   createdAt: NOW.toISOString(),
 }
 
+const COMPLETE_ARGS = { url: 'https://rrs.example/in/1', accessToken: 'tok-incoming-payment' }
+
 const SECRETS = ['SECRET-AT', 'SECRET-CT', 'ROTATED-AT', 'fresh']
 
 function clientError(status?: number) {
@@ -222,7 +224,7 @@ describe('pay', () => {
     const r = await pay('$w.example/bob', '2.50', deps)
     expect(r.status).toBe('failed')
     expect(r.failed).toBe(true)
-    expect(client.incomingPayment.complete).not.toHaveBeenCalled()
+    expect(client.incomingPayment.complete).toHaveBeenCalledWith(COMPLETE_ARGS)
   })
 
   it('is failed without waiting when create already reports failed', async () => {
@@ -230,6 +232,7 @@ describe('pay', () => {
     const r = await pay('$w.example/bob', '2.50', deps)
     expect(r.status).toBe('failed')
     expect(client.outgoingPayment.get).not.toHaveBeenCalled()
+    expect(client.incomingPayment.complete).toHaveBeenCalledWith(COMPLETE_ARGS)
   })
 
   it('a polling error after create still returns the payment, as processing', async () => {
@@ -418,5 +421,69 @@ describe('pay', () => {
     expect(outgoingCreate).toHaveBeenCalledTimes(1)
     await noSecrets(p)
     expect(logs.at(-1).event).toBe('pay.failed')
+  })
+
+  it('closes the incoming payment when the outgoing payment is refused with 403', async () => {
+    outgoingCreate.mockRejectedValue(clientError(403))
+    await expect(pay('$w.example/bob', '2.50', deps)).rejects.toThrow(/more than what's left on the grant/)
+    expect(client.incomingPayment.complete).toHaveBeenCalledTimes(1)
+    expect(client.incomingPayment.complete).toHaveBeenCalledWith(COMPLETE_ARGS)
+    expect(logs.some((l) => l.event === 'pay.incoming_closed' && l.reason === 'payment_refused')).toBe(true)
+  })
+
+  it('closes the incoming payment on another 4xx', async () => {
+    outgoingCreate.mockRejectedValue(clientError(400))
+    await expect(pay('$w.example/bob', '2.50', deps)).rejects.toThrow('Payment failed: desc')
+    expect(client.incomingPayment.complete).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes the incoming payment when the quote fails', async () => {
+    client.quote.create.mockRejectedValueOnce(clientError(500))
+    await expect(pay('$w.example/bob', '1', deps)).rejects.toThrow(/Couldn't get a quote/)
+    expect(client.incomingPayment.complete).toHaveBeenCalledWith(COMPLETE_ARGS)
+    expect(logs.some((l) => l.event === 'pay.incoming_closed' && l.reason === 'quote_failed')).toBe(true)
+  })
+
+  it('closes the incoming payment when rotation before paying fails', async () => {
+    grant = { ...baseGrant, expiresAt: new Date(NOW.getTime() - 10_000).toISOString() }
+    rotate.mockRejectedValueOnce(clientError(401))
+    await expect(pay('$w.example/bob', '2.50', deps)).rejects.toThrow(/expired or revoked/)
+    expect(client.incomingPayment.complete).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes the incoming payment once when rotation fails after a 401', async () => {
+    outgoingCreate.mockRejectedValueOnce(clientError(401))
+    rotate.mockRejectedValueOnce(clientError(401))
+    await expect(pay('$w.example/bob', '2.50', deps)).rejects.toThrow(/expired or revoked/)
+    expect(client.incomingPayment.complete).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes the incoming payment on 401 twice', async () => {
+    outgoingCreate.mockRejectedValue(clientError(401))
+    await expect(pay('$w.example/bob', '2.50', deps)).rejects.toThrow(/expired or revoked/)
+    expect(client.incomingPayment.complete).toHaveBeenCalledTimes(1)
+  })
+
+  it('a failure to close still surfaces the original error', async () => {
+    outgoingCreate.mockRejectedValue(clientError(403))
+    client.incomingPayment.complete.mockRejectedValue(clientError(404))
+    await expect(pay('$w.example/bob', '2.50', deps)).rejects.toThrow(/more than what's left on the grant/)
+    expect(logs.some((l) => l.event === 'pay.incoming_close_failed' && l.status === 404)).toBe(true)
+    expect(logs.at(-1)).toMatchObject({ event: 'pay.failed', status: 403 })
+  })
+
+  it('leaves the incoming payment open when the outgoing create state is unknown', async () => {
+    outgoingCreate.mockRejectedValue(clientError(502))
+    await expect(pay('$w.example/bob', '2.50', deps)).rejects.toThrow(/state is unknown/)
+    outgoingCreate.mockRejectedValue(new Error('ECONNRESET'))
+    await expect(pay('$w.example/bob', '2.50', deps)).rejects.toThrow(/state is unknown/)
+    expect(client.incomingPayment.complete).not.toHaveBeenCalled()
+  })
+
+  it('leaves the incoming payment open when polling errors', async () => {
+    client.outgoingPayment.get.mockRejectedValue(clientError(500))
+    const r = await pay('$w.example/bob', '2.50', deps)
+    expect(r.status).toBe('processing')
+    expect(client.incomingPayment.complete).not.toHaveBeenCalled()
   })
 })
