@@ -186,6 +186,14 @@ describe('pay', () => {
     )
   })
 
+  it('creates the incoming payment with a 10 minute expiry', async () => {
+    await pay('$w.example/bob', '2.50', deps)
+    expect(client.incomingPayment.create).toHaveBeenCalledWith(
+      { url: 'https://rrs.example', accessToken: 'tok-incoming-payment' },
+      { walletAddress: RECEIVER, expiresAt: '2026-12-08T00:10:00.000Z' },
+    )
+  })
+
   it('waits for the money to arrive, then marks the incoming payment complete', async () => {
     client.incomingPayment.get
       .mockResolvedValueOnce({ completed: false, receivedAmount: { value: '0', assetCode: 'USD', assetScale: 2 } })

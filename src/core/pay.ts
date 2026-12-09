@@ -44,6 +44,8 @@ type PaymentView = {
 }
 
 const DEFAULT_SETTLE = { intervalMs: 1_000, timeoutMs: 20_000 }
+/** Leftover incoming payments (unknown-state failures) expire on their own after this. */
+const INCOMING_EXPIRY_MS = 10 * 60_000
 const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 const ROTATE_WINDOW_MS = 30_000
@@ -129,7 +131,7 @@ export async function pay(walletAddress: string, amount: string, deps: PayDeps):
       incomingToken = g.access_token.value
       const inc = await client.incomingPayment.create(
         { url: receiver.resourceServer, accessToken: g.access_token.value },
-        { walletAddress: receiver.id },
+        { walletAddress: receiver.id, expiresAt: new Date(d.now().getTime() + INCOMING_EXPIRY_MS).toISOString() },
       )
       incomingId = inc.id
     } catch (e) {
