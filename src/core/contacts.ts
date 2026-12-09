@@ -37,9 +37,21 @@ export function searchContacts(
 ): { contacts: Contact[]; more: boolean } {
   const q = query.trim().toLowerCase().replace(/^\$/, '')
   if (!q) throw new UserError('Pass a name or wallet address to search for.')
-  const matches = contacts.filter(
-    (c) => c.name.toLowerCase().includes(q) || c.walletAddress.toLowerCase().includes(q),
-  )
+  // Exact name, then name prefix, then name substring, then address only, so a
+  // short exact name ("Ed") isn't pushed past the cap by matches on the wallet host.
+  const rank = (c: Contact): number => {
+    const name = c.name.toLowerCase()
+    if (name === q) return 0
+    if (name.startsWith(q)) return 1
+    if (name.includes(q)) return 2
+    if (c.walletAddress.toLowerCase().includes(q)) return 3
+    return -1
+  }
+  const matches = contacts
+    .map((c) => ({ c, r: rank(c) }))
+    .filter((m) => m.r >= 0)
+    .sort((a, b) => a.r - b.r)
+    .map((m) => m.c)
   return { contacts: matches.slice(0, limit), more: matches.length > limit }
 }
 

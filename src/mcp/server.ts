@@ -39,7 +39,8 @@ export function createMcpServer(deps: McpDeps): McpServer {
         "Search the user's saved contacts by name or wallet address (case-insensitive, partial match). " +
         `Returns at most ${SEARCH_LIMIT} contacts (name, wallet address, currency). ` +
         "Use this to resolve a person's name to a wallet address before calling pay. " +
-        'If more than one contact matches, ask the user which one they mean.',
+        'If more than one contact matches, ask the user which one they mean. ' +
+        "No match means the person isn't saved: ask the user for their wallet address, don't guess one.",
       inputSchema: { query: z.string() },
     },
     ({ query }) =>

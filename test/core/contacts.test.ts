@@ -101,6 +101,19 @@ describe('searchContacts', () => {
     expect(searchContacts(ten, 'bob').more).toBe(false)
   })
 
+  it('ranks name matches before address-only matches so a short exact name is never cut', () => {
+    const host = 'https://ilp.interledger-test.dev'
+    const others = Array.from({ length: 12 }, (_, i) => c(`Zed${i}`, `${host}/z${i}`))
+    const r = searchContacts([...others, c('Ed', `${host}/ed`)], 'Ed')
+    expect(r.contacts[0]!.name).toBe('Ed')
+    expect(r.more).toBe(true)
+  })
+
+  it('ranks exact name, then prefix, then substring', () => {
+    const names = ['Joanne', 'Annabel', 'Ann'].map((n) => c(n))
+    expect(searchContacts(names, 'ann').contacts.map((x) => x.name)).toEqual(['Ann', 'Annabel', 'Joanne'])
+  })
+
   it.each([[''], ['   '], ['$']])('rejects empty query (%j)', (q) => {
     expect(() => searchContacts([c('Bob')], q)).toThrow(UserError)
   })

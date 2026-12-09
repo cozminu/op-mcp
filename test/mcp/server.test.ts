@@ -96,6 +96,7 @@ describe('mcp server', () => {
     const t = (await c.listTools()).tools.find((x) => x.name === 'search_contacts')!
     expect(t.description).toContain('pay')
     expect(t.description).toMatch(/ask the user/i)
+    expect(t.description).toMatch(/no match/i)
   })
 
   it('pay forwards args and returns result', async () => {
