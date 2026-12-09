@@ -97,6 +97,18 @@ export async function pay(walletAddress: string, amount: string, deps: PayDeps):
       throw new UserError(`Couldn't find your wallet at ${config.walletAddress}: ${describe(e)}`, { cause: e })
     }
     const debit = toMinorUnits(amountInput, sender.assetScale)
+    const limit = grant.limit as Amount | undefined
+    if (
+      limit &&
+      limit.assetCode === sender.assetCode &&
+      limit.assetScale === sender.assetScale &&
+      BigInt(debit) > BigInt(limit.value)
+    ) {
+      const asked = fmt({ value: debit, assetCode: sender.assetCode, assetScale: sender.assetScale })
+      throw new UserError(
+        `${asked} is more than the grant's limit of ${fmt(limit)}. Run \`op-mcp grant --limit <amount>\` for a bigger one.`,
+      )
+    }
 
     const receiverUrl = normalizeWalletAddress(recipientInput)
     let receiver

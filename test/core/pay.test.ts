@@ -265,6 +265,25 @@ describe('pay', () => {
     expect(logs.map((l) => l.event)).toEqual(['pay.started', 'pay.failed'])
   })
 
+  it('rejects an amount over the grant limit before contacting the receiver', async () => {
+    const p = pay('$w.example/bob', '50.01', deps)
+    await expect(p).rejects.toThrow(UserError)
+    await expect(p).rejects.toThrow(/50\.01 USD is more than the grant's limit of 50\.00 USD/)
+    expect(calls.receiverGet).toBe(0)
+    expect(client.incomingPayment.create).not.toHaveBeenCalled()
+  })
+
+  it('allows an amount equal to the grant limit', async () => {
+    const r = await pay('$w.example/bob', '50.00', deps)
+    expect(r.outgoingPaymentId).toBe('https://rs.example/op/1')
+  })
+
+  it('skips the limit check when the grant limit is in another asset', async () => {
+    grant = { ...baseGrant, limit: { value: '100', assetCode: 'EUR', assetScale: 2 } }
+    const r = await pay('$w.example/bob', '2.50', deps)
+    expect(r.outgoingPaymentId).toBe('https://rs.example/op/1')
+  })
+
   it('no grant', async () => {
     grant = undefined
     await expect(pay('$w.example/bob', '1', deps)).rejects.toThrow(/op-mcp grant/)
