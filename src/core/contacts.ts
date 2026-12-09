@@ -28,6 +28,21 @@ export async function listContacts(): Promise<Contact[]> {
   return v as Contact[]
 }
 
+export const SEARCH_LIMIT = 10
+
+export function searchContacts(
+  contacts: Contact[],
+  query: string,
+  limit = SEARCH_LIMIT,
+): { contacts: Contact[]; more: boolean } {
+  const q = query.trim().toLowerCase().replace(/^\$/, '')
+  if (!q) throw new UserError('Pass a name or wallet address to search for.')
+  const matches = contacts.filter(
+    (c) => c.name.toLowerCase().includes(q) || c.walletAddress.toLowerCase().includes(q),
+  )
+  return { contacts: matches.slice(0, limit), more: matches.length > limit }
+}
+
 async function save(cs: Contact[]): Promise<void> {
   await ensureHome()
   await writeJsonAtomic(paths().contacts, cs, 0o600)

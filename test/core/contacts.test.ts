@@ -4,7 +4,8 @@ import os from 'node:os'
 import { join } from 'node:path'
 
 import { paths } from '../../src/core/paths.js'
-import { addContact, listContacts, removeContact } from '../../src/core/contacts.js'
+import { addContact, listContacts, removeContact, searchContacts } from '../../src/core/contacts.js'
+import { UserError } from '../../src/core/errors.js'
 
 describe('contacts store', () => {
   const saved = process.env.OP_MCP_HOME
@@ -55,5 +56,52 @@ describe('contacts store', () => {
   it('rejects an array with a bad entry', async () => {
     await writeFile(paths().contacts, JSON.stringify([{ name: 'a', walletAddress: 'https://w/a' }]))
     await expect(listContacts()).rejects.toThrow(/Can't parse .*contacts\.json: each contact/)
+  })
+})
+
+describe('searchContacts', () => {
+  const c = (name: string, walletAddress = `https://r.example/${name.toLowerCase()}`) =>
+    ({ name, walletAddress, assetCode: 'EUR' })
+
+  it('matches name case-insensitively', () => {
+    const r = searchContacts([c('Bob'), c('Alice')], 'BOB')
+    expect(r).toEqual({ contacts: [c('Bob')], more: false })
+  })
+
+  it('matches a substring of the name', () => {
+    expect(searchContacts([c('Bobby'), c('Alice')], 'bob').contacts.map((x) => x.name)).toEqual(['Bobby'])
+  })
+
+  it('matches the wallet address', () => {
+    const r = searchContacts([c('Robert', 'https://r.example/bob'), c('Alice')], 'r.example/bob')
+    expect(r.contacts.map((x) => x.name)).toEqual(['Robert'])
+  })
+
+  it('matches a payment pointer against the https address', () => {
+    expect(searchContacts([c('Bob')], '$r.example/bob').contacts).toHaveLength(1)
+  })
+
+  it('trims the query', () => {
+    expect(searchContacts([c('Bob')], '  bob ').contacts).toHaveLength(1)
+  })
+
+  it('returns empty list on no match', () => {
+    expect(searchContacts([c('Bob')], 'zed')).toEqual({ contacts: [], more: false })
+  })
+
+  it('caps results and flags more', () => {
+    const many = Array.from({ length: 11 }, (_, i) => c(`Bob${i}`))
+    const r = searchContacts(many, 'bob')
+    expect(r.contacts).toHaveLength(10)
+    expect(r.more).toBe(true)
+  })
+
+  it('exactly at the cap is not more', () => {
+    const ten = Array.from({ length: 10 }, (_, i) => c(`Bob${i}`))
+    expect(searchContacts(ten, 'bob').more).toBe(false)
+  })
+
+  it.each([[''], ['   '], ['$']])('rejects empty query (%j)', (q) => {
+    expect(() => searchContacts([c('Bob')], q)).toThrow(UserError)
   })
 })
