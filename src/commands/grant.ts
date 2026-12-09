@@ -5,7 +5,7 @@ import type { Config } from '../core/config.js'
 import { interactHash, type ConsentServer } from '../core/consent.js'
 import { UserError } from '../core/errors.js'
 import { expiresAtFrom, loadGrant, saveGrant, type StoredGrant } from '../core/grant-store.js'
-import { countIntervals, DURATION_RE, intervalEnd } from '../core/interval.js'
+import { addDuration, countIntervals, DURATION_RE, intervalEnd } from '../core/interval.js'
 import type { OpClient } from '../core/op-client.js'
 
 export interface GrantDeps {
@@ -27,6 +27,10 @@ export function buildInterval(duration: string, now: Date, forDuration?: string)
   if (forDuration === undefined) return `R/${now.toISOString()}/${duration}`
   if (!DURATION_RE.test(forDuration)) {
     throw new UserError(`Invalid --for "${forDuration}". Use an ISO 8601 duration like P365D, P1Y or P6M.`)
+  }
+  // Past the JS Date range the end is NaN and countIntervals would never stop.
+  if (Number.isNaN(addDuration(now, forDuration).getTime())) {
+    throw new UserError(`--for ${forDuration} is too long.`)
   }
   const { count } = countIntervals(now, duration, forDuration)
   if (count === 0) throw new UserError(`--for ${forDuration} is shorter than one interval (${duration}).`)

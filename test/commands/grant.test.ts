@@ -48,6 +48,9 @@ describe('buildInterval with --for', () => {
   it('rejects invalid --for', () => {
     expect(() => buildInterval('P1D', NOW, '365 days')).toThrow(UserError)
   })
+  it('rejects --for past the end of the calendar instead of hanging', () => {
+    expect(() => buildInterval('P1D', NOW, 'P300000Y')).toThrow(/too long/)
+  })
   it('rejects --for shorter than one interval', () => {
     expect(() => buildInterval('P1W', NOW, 'P3D')).toThrow(/shorter than one interval/)
   })
